@@ -62,23 +62,32 @@
         }
         @keyframes spin { to { transform: rotate(360deg); } }
         #promo-container {
-            max-width: 900px;
-            margin: 20px auto;
-            padding: 0 15px;
+            grid-column: 1 / -1;
+            width: 100%;
+            max-width: 1100px;
+            margin: 0 auto;
         }
+        #promo-container:empty { display: none; }
         #promo-container h2 {
             color: #ffd700;
             text-align: center;
             margin-bottom: 15px;
+        }
+        .promo-list {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 20px;
         }
         .promo-card {
             background: rgba(255,255,255,0.08);
             border: 2px solid #ffd700;
             border-radius: 12px;
             padding: 15px;
-            margin-bottom: 18px;
             text-align: center;
             color: #fff;
+            cursor: pointer;
+            font: inherit;
+            width: 100%;
         }
         .promo-card img {
             max-width: 100%;
@@ -88,6 +97,7 @@
         .promo-card h3 { color: #ffd700; margin: 10px 0 5px; }
         .promo-card .promo-desc { font-size: 0.95rem; color: #eee; }
         .promo-card .promo-precio { font-size: 1.4rem; font-weight: bold; color: #fff; margin-top: 8px; }
+        .promo-card:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
     </style>
 </head>
 <body class="bg-conchevino page-menu">
@@ -101,6 +111,8 @@
     </header>
 
     <main class="grid-menu">
+        <div id="promo-container"></div>
+
         <div id="btn-combo2" class="opcion-menu" onclick="prepararPedido('combo2')" style="display: none;">
             <div class="cuadro-foto-menu"><img src="combofamiliarlaserena.png"></div>
             <p class="texto-menu">2 Pizzas Familiares <br>   + Bebida 2 Lts</p>
@@ -132,8 +144,6 @@
         </div>
     </main>
 
-    <div id="promo-container"></div>
-
     <div class="footer-btns">
         <a href="index.html" class="btn-volver">← Volver a Menú Principal</a>
     </div>
@@ -156,11 +166,29 @@
     <script src="config.js"></script>
     <script>
         let productosDB = [];
+        let promocionesDB = [];
         let productosCargados = false;
         let pendienteTipo = null;
+        const pizzasPromo = [
+            "Pizza Pepperoni Familiar",
+            "Pizza Queso Oregano Familiar",
+            "Pizza Mixta Familiar",
+            "Pizza Napolitana Familiar",
+            "Pizza 4 Sabores Familiar",
+            "Pizza Oliva Familiar",
+            "Pizza Margarita Familiar",
+            "Pizza Onion Chesse Familiar",
+            "Pizza Texana Familiar"
+        ];
 
         function normalizarCategoria(s) {
             return (s || "").trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        }
+
+        function escaparHTML(valor) {
+            return String(valor == null ? "" : valor).replace(/[&<>"']/g, caracter => ({
+                "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+            })[caracter]);
         }
 
         async function cargarDatosBase() {
@@ -211,24 +239,35 @@
                 const promos = await res.json();
                 const cont = document.getElementById('promo-container');
                 if (!cont) return;
+                promocionesDB = Array.isArray(promos) ? promos : [];
                 if (!promos || promos.length === 0) {
                     cont.innerHTML = '';
                     return;
                 }
-                cont.innerHTML = '<h2>🔥 PROMOCIONES DEL DÍA</h2>' + promos.map(p => `
-                    <div class="promo-card">
-                        ${p.imagen ? `<img src="${p.imagen}" alt="${p.titulo}">` : ''}
-                        <h3>${p.titulo}</h3>
-                        ${p.descripcion ? `<div class="promo-desc">${p.descripcion}</div>` : ''}
+                cont.innerHTML = '<h2>🔥 PROMOCIONES DEL DÍA</h2><div class="promo-list">' + promocionesDB.map(p => `
+                    <div class="promo-card" role="button" tabindex="0" data-promo-id="${escaparHTML(p.id)}">
+                        ${p.imagen ? `<img src="${escaparHTML(p.imagen)}" alt="${escaparHTML(p.titulo)}">` : ''}
+                        <h3>${escaparHTML(p.titulo)}</h3>
+                        ${p.descripcion ? `<div class="promo-desc">${escaparHTML(p.descripcion)}</div>` : ''}
                         <div class="promo-precio">$${Number(p.precio).toLocaleString('es-CL')}</div>
+                        <div>Elige tus 2 pizzas</div>
                     </div>
-                `).join('');
+                `).join('') + '</div>';
+                cont.querySelectorAll('[data-promo-id]').forEach(card => {
+                    card.addEventListener('click', () => prepararPedido('promocion', card.dataset.promoId));
+                    card.addEventListener('keydown', event => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            prepararPedido('promocion', card.dataset.promoId);
+                        }
+                    });
+                });
             } catch (e) {
                 console.error('Error cargando promociones:', e);
             }
         }
 
-        function prepararPedido(tipo) {
+        function prepararPedido(tipo, promoId) {
             const modal = document.getElementById('modal-pedido');
             const titulo = document.getElementById('modal-titulo');
             const opciones = document.getElementById('opciones-dinamicas');
@@ -251,7 +290,30 @@
             const ingredientes = productosDB.filter(p => p.categoria === 'ingredientes');
             const pizzasCombo2 = pizzas.filter(p => p.combo2_disponible !== false);
 
-            if (tipo === 'combo2') {
+            if (tipo === 'promocion') {
+                const promocion = promocionesDB.find(p => String(p.id) === String(promoId));
+                if (!promocion) {
+                    titulo.innerText = "Promoción no disponible";
+                    opciones.innerText = "Vuelve a cargar el menú e inténtalo nuevamente.";
+                    return;
+                }
+                titulo.innerText = promocion.titulo;
+                precioTotal.innerText = `$${Number(promocion.precio).toLocaleString('es-CL')}`;
+                opciones.innerHTML = [1, 2].map(numero => `
+                    <div class="campo-pedido">
+                        <label for="promo-pizza-${numero}">Selecciona Pizza ${numero}:</label>
+                        <select id="promo-pizza-${numero}" class="promo-pizza-select" required>
+                            <option value="" selected disabled>Elige una pizza</option>
+                            ${pizzasPromo.map(pizza => `<option value="${escaparHTML(pizza)}">${escaparHTML(pizza)}</option>`).join('')}
+                        </select>
+                    </div>
+                `).join('');
+                const selectoresPromo = Array.from(opciones.querySelectorAll('.promo-pizza-select'));
+                selectoresPromo.forEach(select => select.addEventListener('change', () => {
+                    if (btnAdd) btnAdd.disabled = !selectoresPromo.every(opcion => opcion.value);
+                }));
+            }
+            else if (tipo === 'combo2') {
                 titulo.innerText = "Combo: 2 Familiares + Bebida";
                 const promoProd = productosDB.find(p => p.categoria === 'promociones') || { precio: 15000 };
                 const precioCombo = promoProd.precio; 
