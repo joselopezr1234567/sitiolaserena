@@ -20,7 +20,7 @@ API_URL = os.environ.get("API_URL", "https://sitiolaserena.onrender.com/api")
 PRINTER_IP = os.environ.get("PRINTER_IP", "192.168.0.10")
 TOP_BAR_BG = "#333"
 ADMIN_API_TOKEN = os.environ.get("ADMIN_API_TOKEN", "")
-APP_VERSION = "2026.12.07.1"
+APP_VERSION = "2026.12.07.2"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/joselopezr1234567/sitiolaserena/main/app_version.json"
 
 def _parse_version(v: str):

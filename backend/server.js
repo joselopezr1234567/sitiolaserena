@@ -314,9 +314,20 @@ async function initProductosSchema() {
     await pool.query(`ALTER TABLE productos ADD COLUMN IF NOT EXISTS mitades_disponible BOOLEAN NOT NULL DEFAULT TRUE`);
 }
 
-initProductosSchema().catch((e) => console.error('Error inicializando schema de productos:', e.message));
+const DEFAULT_PROMO_PIZZAS = [
+    "Pizza Pepperoni Familiar",
+    "Pizza Queso Oregano Familiar",
+    "Pizza Mixta Familiar",
+    "Pizza Napolitana Familiar",
+    "Pizza 4 Sabores Familiar",
+    "Pizza Oliva Familiar",
+    "Pizza Margarita Familiar",
+    "Pizza Onion Chesse Familiar",
+    "Pizza Texana Familiar"
+];
 
 async function initPromocionesSchema() {
+    await initProductosSchema();
     await pool.query(`
         CREATE TABLE IF NOT EXISTS promociones (
             id SERIAL PRIMARY KEY,
@@ -334,9 +345,41 @@ async function initPromocionesSchema() {
     await pool.query(`ALTER TABLE promociones ADD COLUMN IF NOT EXISTS sucursales JSONB NOT NULL DEFAULT '[]'::jsonb`);
     await pool.query(`ALTER TABLE promociones ADD COLUMN IF NOT EXISTS dias JSONB NOT NULL DEFAULT '[]'::jsonb`);
     await pool.query(`ALTER TABLE promociones ADD COLUMN IF NOT EXISTS activa BOOLEAN NOT NULL DEFAULT TRUE`);
+    await pool.query(`
+        CREATE TABLE IF NOT EXISTS promociones_pizzas (
+            id SERIAL PRIMARY KEY,
+            nombre TEXT NOT NULL,
+            sucursal TEXT NOT NULL CHECK (sucursal IN ('la_serena', 'coquimbo')),
+            disponible BOOLEAN NOT NULL DEFAULT TRUE
+        )
+    `);
+    await pool.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS promociones_pizzas_sucursal_nombre_uq
+        ON promociones_pizzas (sucursal, LOWER(nombre))
+    `);
+    for (const sucursal of ['la_serena', 'coquimbo']) {
+        for (const nombre of DEFAULT_PROMO_PIZZAS) {
+            await pool.query(
+                `INSERT INTO promociones_pizzas (nombre, sucursal, disponible)
+                 VALUES (
+                    $1,
+                    $2,
+                    COALESCE(
+                        (SELECT combo2_disponible FROM productos
+                         WHERE sucursal = $2 AND LOWER(nombre) = LOWER($1)
+                         ORDER BY id LIMIT 1),
+                        TRUE
+                    )
+                 )
+                 ON CONFLICT DO NOTHING`,
+                [nombre, sucursal]
+            );
+        }
+    }
 }
 
-initPromocionesSchema().catch((e) => console.error('Error inicializando schema de promociones:', e.message));
+const promocionesSchemaReady = initPromocionesSchema();
+promocionesSchemaReady.catch((e) => console.error('Error inicializando schema de promociones:', e.message));
 
 function getChileWeekdayKey() {
     const fmt = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santiago', weekday: 'short' });
@@ -520,6 +563,37 @@ app.get('/api/productos/:sucursal', async (req, res) => {
 });
 
 // Promociones públicas y vigentes para una sucursal (según día de hoy en Chile)
+function requirePromocionesSchema(_req, res, next) {
+    promocionesSchemaReady.then(
+        () => next(),
+        (err) => {
+            console.error("Schema de promociones no disponible:", err?.message || err);
+            res.status(500).json({ error: "El sistema de promociones no está disponible" });
+        }
+    );
+}
+
+app.use('/api/promociones', requirePromocionesSchema);
+app.use('/api/promociones-pizzas', requirePromocionesSchema);
+app.use('/api/admin/promociones', requirePromocionesSchema);
+
+app.get('/api/promociones-pizzas/:sucursal', async (req, res) => {
+    const sucursal = String(req.params.sucursal || '').trim().toLowerCase().replace(/\s+/g, '_');
+    if (!['la_serena', 'coquimbo'].includes(sucursal)) {
+        return res.status(400).json({ error: "Sucursal inválida" });
+    }
+    try {
+        const rows = await pool.query(
+            "SELECT nombre FROM promociones_pizzas WHERE sucursal = $1 AND disponible = TRUE ORDER BY nombre",
+            [sucursal]
+        );
+        res.json(rows.rows.map(row => row.nombre));
+    } catch (err) {
+        console.error("Error obteniendo pizzas de promoción:", err?.message || err);
+        res.status(500).json({ error: "Error al obtener pizzas de promoción" });
+    }
+});
+
 app.get('/api/promociones/:sucursal', async (req, res) => {
     const suc = String(req.params.sucursal || '').trim().toLowerCase().replace(/\s+/g, '_');
     const hoy = getChileWeekdayKey();
@@ -549,6 +623,85 @@ app.get('/api/promociones/:sucursal', async (req, res) => {
 });
 
 // --- CRUD PROMOCIONES (ADMIN) ---
+app.get('/api/admin/promociones/pizzas', async (req, res) => {
+    try {
+        const rows = await pool.query(
+            "SELECT id, nombre, sucursal, disponible FROM promociones_pizzas ORDER BY sucursal, nombre"
+        );
+        res.json(rows.rows);
+    } catch (err) {
+        console.error("Error obteniendo pizzas de promoción para admin:", err?.message || err);
+        res.status(500).json({ error: "Error al obtener pizzas de promoción" });
+    }
+});
+
+app.post('/api/admin/promociones/pizzas', async (req, res) => {
+    const body = req.body || {};
+    const nombre = String(body.nombre || '').trim();
+    const sucursales = Array.isArray(body.sucursales) ? [...new Set(body.sucursales)] : [];
+    if (!nombre) return res.status(400).json({ error: "Falta el nombre de la pizza" });
+    if (sucursales.length === 0 || sucursales.some(sucursal => !['la_serena', 'coquimbo'].includes(sucursal))) {
+        return res.status(400).json({ error: "Selecciona una o más sucursales válidas" });
+    }
+
+    let client;
+    let transactionStarted = false;
+    try {
+        client = await pool.connect();
+        await client.query("BEGIN");
+        transactionStarted = true;
+        const insertadas = [];
+        for (const sucursal of sucursales) {
+            const result = await client.query(
+                `INSERT INTO promociones_pizzas (nombre, sucursal)
+                 VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id, nombre, sucursal, disponible`,
+                [nombre, sucursal]
+            );
+            if (result.rows.length > 0) {
+                insertadas.push(result.rows[0]);
+            }
+        }
+        if (insertadas.length === 0) {
+            await client.query("ROLLBACK");
+            transactionStarted = false;
+            return res.status(409).json({ error: "La pizza ya existe en las sucursales elegidas" });
+        }
+        await client.query("COMMIT");
+        transactionStarted = false;
+        res.status(201).json(insertadas);
+    } catch (err) {
+        if (client && transactionStarted) {
+            try {
+                await client.query("ROLLBACK");
+            } catch (rollbackErr) {
+                console.error("Error revirtiendo alta de pizza promocional:", rollbackErr?.message || rollbackErr);
+            }
+        }
+        console.error("Error creando pizza de promoción:", err?.message || err);
+        res.status(500).json({ error: "Error al crear pizza de promoción" });
+    } finally {
+        if (client) client.release();
+    }
+});
+
+app.put('/api/admin/promociones/pizzas/:id', async (req, res) => {
+    const disponible = (req.body || {}).disponible;
+    if (typeof disponible !== 'boolean') {
+        return res.status(400).json({ error: "El estado disponible debe ser booleano" });
+    }
+    try {
+        const result = await pool.query(
+            "UPDATE promociones_pizzas SET disponible = $1 WHERE id = $2 RETURNING id, nombre, sucursal, disponible",
+            [disponible, req.params.id]
+        );
+        if (result.rows.length === 0) return res.status(404).json({ error: "Pizza de promoción no encontrada" });
+        res.json(result.rows[0]);
+    } catch (err) {
+        console.error("Error actualizando disponibilidad de pizza promocional:", err?.message || err);
+        res.status(500).json({ error: "Error al actualizar disponibilidad de pizza" });
+    }
+});
+
 app.get('/api/admin/promociones', async (req, res) => {
     try {
         const rows = await pool.query("SELECT * FROM promociones ORDER BY creada_en DESC");

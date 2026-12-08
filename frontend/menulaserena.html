@@ -169,27 +169,20 @@
         let promocionesDB = [];
         let productosCargados = false;
         let pendienteTipo = null;
-        const pizzasPromo = [
-            "Pizza Pepperoni Familiar",
-            "Pizza Queso Oregano Familiar",
-            "Pizza Mixta Familiar",
-            "Pizza Napolitana Familiar",
-            "Pizza 4 Sabores Familiar",
-            "Pizza Oliva Familiar",
-            "Pizza Margarita Familiar",
-            "Pizza Onion Chesse Familiar",
-            "Pizza Texana Familiar"
-        ];
+        let pizzasPromo = [];
+        let pizzasPromoError = null;
 
         function normalizarCategoria(s) {
             return (s || "").trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         }
 
-        function obtenerPizzasPromoDisponibles() {
-            const disponibles = new Set(productosDB
-                .filter(p => p.combo2_disponible !== false)
-                .map(p => normalizarCategoria(p.nombre)));
-            return pizzasPromo.filter(pizza => disponibles.has(normalizarCategoria(pizza)));
+        async function cargarPizzasPromo() {
+            const baseUrl = (window.APP_CONFIG && window.APP_CONFIG.API_BASE_URL) ? window.APP_CONFIG.API_BASE_URL : 'http://localhost:3000';
+            const res = await fetch(`${baseUrl}/api/promociones-pizzas/la_serena?t=` + Date.now());
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            if (!Array.isArray(data)) throw new Error("Respuesta inválida al cargar pizzas de promoción");
+            pizzasPromo = data.map(nombre => String(nombre || "").trim()).filter(Boolean);
         }
 
         function escaparHTML(valor) {
@@ -223,6 +216,15 @@
                 if (btnBebidas) {
                     const tieneBebidas = productosDB.some(p => p.categoria === 'bebidas');
                     btnBebidas.style.display = tieneBebidas ? 'block' : 'none';
+                }
+
+                try {
+                    await cargarPizzasPromo();
+                    pizzasPromoError = null;
+                } catch (e) {
+                    pizzasPromo = [];
+                    pizzasPromoError = e;
+                    console.error("Error cargando pizzas de promoción:", e);
                 }
 
                 actualizarNavbar();
@@ -306,15 +308,20 @@
                 }
                 titulo.innerText = promocion.titulo;
                 precioTotal.innerText = `$${Number(promocion.precio).toLocaleString('es-CL')}`;
-                const pizzasDisponibles = obtenerPizzasPromoDisponibles();
+                if (pizzasPromoError) {
+                    opciones.innerText = "No se pudieron cargar las pizzas de esta promoción. Inténtalo nuevamente más tarde.";
+                    return;
+                }
+                if (pizzasPromo.length === 0) {
+                    opciones.innerText = "No hay pizzas disponibles en esta sucursal.";
+                    return;
+                }
                 opciones.innerHTML = [1, 2].map(numero => `
                     <div class="campo-pedido">
                         <label for="promo-pizza-${numero}">Selecciona Pizza ${numero}:</label>
                         <select id="promo-pizza-${numero}" class="promo-pizza-select" required>
                             <option value="" selected disabled>Elige una pizza</option>
-                            ${pizzasDisponibles.length
-                                ? pizzasDisponibles.map(pizza => `<option value="${escaparHTML(pizza)}">${escaparHTML(pizza)}</option>`).join('')
-                                : '<option value="" disabled>No hay pizzas disponibles en esta sucursal</option>'}
+                            ${pizzasPromo.map(pizza => `<option value="${escaparHTML(pizza)}">${escaparHTML(pizza)}</option>`).join('')}
                         </select>
                     </div>
                 `).join('');
