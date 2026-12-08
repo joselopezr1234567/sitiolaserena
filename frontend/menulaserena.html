@@ -185,6 +185,13 @@
             return (s || "").trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         }
 
+        function obtenerPizzasPromoDisponibles() {
+            const disponibles = new Set(productosDB
+                .filter(p => p.combo2_disponible !== false)
+                .map(p => normalizarCategoria(p.nombre)));
+            return pizzasPromo.filter(pizza => disponibles.has(normalizarCategoria(pizza)));
+        }
+
         function escaparHTML(valor) {
             return String(valor == null ? "" : valor).replace(/[&<>"']/g, caracter => ({
                 "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -299,12 +306,15 @@
                 }
                 titulo.innerText = promocion.titulo;
                 precioTotal.innerText = `$${Number(promocion.precio).toLocaleString('es-CL')}`;
+                const pizzasDisponibles = obtenerPizzasPromoDisponibles();
                 opciones.innerHTML = [1, 2].map(numero => `
                     <div class="campo-pedido">
                         <label for="promo-pizza-${numero}">Selecciona Pizza ${numero}:</label>
                         <select id="promo-pizza-${numero}" class="promo-pizza-select" required>
                             <option value="" selected disabled>Elige una pizza</option>
-                            ${pizzasPromo.map(pizza => `<option value="${escaparHTML(pizza)}">${escaparHTML(pizza)}</option>`).join('')}
+                            ${pizzasDisponibles.length
+                                ? pizzasDisponibles.map(pizza => `<option value="${escaparHTML(pizza)}">${escaparHTML(pizza)}</option>`).join('')
+                                : '<option value="" disabled>No hay pizzas disponibles en esta sucursal</option>'}
                         </select>
                     </div>
                 `).join('');

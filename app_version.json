@@ -1,5 +1,5 @@
 {
-  "version": "2026.04.06.2",
+  "version": "2026.12.07.1",
   "apps": {
     "admin_manager.py": {
       "url": "https://raw.githubusercontent.com/joselopezr1234567/sitiolaserena/main/admin_manager.py"

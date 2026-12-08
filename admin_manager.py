@@ -14,7 +14,7 @@ from tkinter import filedialog
 
 API_URL = os.environ.get("API_URL", "https://sitiolaserena.onrender.com/api")
 ADMIN_API_TOKEN = os.environ.get("ADMIN_API_TOKEN", "")
-APP_VERSION = "2026.04.06.2"
+APP_VERSION = "2026.12.07.1"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/joselopezr1234567/sitiolaserena/main/app_version.json"
 
 def _parse_version(v: str):
@@ -726,6 +726,42 @@ class AdminManager:
         tk.Button(fila_btns, text="🗑 ELIMINAR", command=self._promo_eliminar, bg="#FF0000", fg="black", font=("Arial", 13, "bold"), width=12, height=2).pack(side=tk.LEFT, padx=5)
         tk.Button(fila_btns, text="✖ LIMPIAR", command=self._promo_nueva, bg="#555", fg="black", font=("Arial", 13, "bold"), width=10, height=2).pack(side=tk.LEFT, padx=5)
 
+        pizzas_frame = tk.LabelFrame(content, text="DISPONIBILIDAD DE PIZZAS EN PROMOCIONES", bg="#222", fg="#FFD700", font=("Arial", 13, "bold"), padx=15, pady=10)
+        pizzas_frame.pack(fill=tk.X, pady=(0, 20))
+        tk.Label(
+            pizzas_frame,
+            text="Las pizzas marcadas están disponibles; desmárcalas si están agotadas. Cada sucursal se actualiza por separado.",
+            bg="#222", fg="white", font=("Arial", 10)
+        ).pack(anchor=tk.W, pady=(0, 8))
+        self.promo_pizzas_listboxes = {}
+        sucursales_pizzas = (
+            ("la_serena", "LA SERENA"),
+            ("coquimbo", "COQUIMBO"),
+        )
+        pizzas_columns = tk.Frame(pizzas_frame, bg="#222")
+        pizzas_columns.pack(fill=tk.X)
+        for sucursal, etiqueta in sucursales_pizzas:
+            columna = tk.Frame(pizzas_columns, bg="#222")
+            columna.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5)
+            tk.Label(columna, text=etiqueta, bg="#222", fg="white", font=("Arial", 11, "bold")).pack(anchor=tk.W)
+            lista_frame = tk.Frame(columna, bg="#222")
+            lista_frame.pack(fill=tk.BOTH, expand=True)
+            lista = tk.Listbox(
+                lista_frame, selectmode=tk.MULTIPLE, exportselection=False,
+                height=10, font=("Arial", 11), bg="#111", fg="white",
+                selectbackground="#FF0000", selectforeground="white"
+            )
+            scrollbar = tk.Scrollbar(lista_frame, orient=tk.VERTICAL, command=lista.yview)
+            lista.configure(yscrollcommand=scrollbar.set)
+            lista.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+            self.promo_pizzas_listboxes[sucursal] = lista
+        tk.Button(
+            pizzas_frame, text="🔄 ACTUALIZAR DISPONIBILIDAD DE PROMOCIONES",
+            command=self._promo_actualizar_pizzas, bg="#00FF00", fg="black",
+            font=("Arial", 12, "bold")
+        ).pack(anchor=tk.W, pady=(10, 0))
+
         # Lista de promociones existentes
         tk.Label(content, text="PROMOCIONES EXISTENTES (pulsa para editar):", font=("Arial", 13, "bold"), fg="white", bg="#1a1a1a").pack(anchor=tk.W)
         self.promo_tree = ttk.Treeview(content, columns=("titulo", "precio", "sucursales", "dias", "estado"), show="headings", height=8)
@@ -739,6 +775,7 @@ class AdminManager:
         self.promo_tree.bind("<<TreeviewSelect>>", self._promo_seleccionar)
 
         self._promo_cargar_lista()
+        self._promo_cargar_pizzas()
 
     DIAS_ABREVIATURAS = {"mon": "Lun", "tue": "Mar", "wed": "Mié", "thu": "Jue", "fri": "Vie", "sat": "Sáb", "sun": "Dom"}
 
@@ -842,6 +879,82 @@ class AdminManager:
             dias_txt = ", ".join(self.DIAS_ABREVIATURAS.get(d, d) for d in (p.get("dias") or [])) or "-"
             estado = "▶ ACTIVA" if p.get("activa", True) else "⏸ PAUSADA"
             self.promo_tree.insert("", tk.END, values=(p.get("id"), p.get("titulo"), f"${p.get('precio', 0)}", suc_txt, dias_txt, estado))
+
+    def _promo_cargar_pizzas(self):
+        try:
+            res = requests.get(f"{API_URL}/admin/productos/todos", headers=self._headers(), timeout=15)
+        except requests.RequestException as e:
+            messagebox.showerror("Error", f"No se pudieron cargar las pizzas: {e}")
+            return
+        if res.status_code != 200:
+            messagebox.showerror("Error", f"No se pudieron cargar las pizzas (HTTP {res.status_code})")
+            return
+        try:
+            productos = res.json()
+        except ValueError as e:
+            messagebox.showerror("Error", f"El servidor devolvió una respuesta inválida al cargar las pizzas: {e}")
+            return
+
+        self._promo_pizzas_por_sucursal = {}
+        for sucursal, lista in self.promo_pizzas_listboxes.items():
+            lista.delete(0, tk.END)
+            pizzas = [
+                p for p in productos
+                if self._match_sucursal(str(p.get("sucursal", "")), sucursal)
+                and str(p.get("categoria", "")).strip().lower() in ("pizzas", "pizzas-familiares")
+            ]
+            pizzas.sort(key=lambda p: str(p.get("nombre", "")).upper())
+            self._promo_pizzas_por_sucursal[sucursal] = pizzas
+            for idx, pizza in enumerate(pizzas):
+                lista.insert(tk.END, str(pizza.get("nombre", "")).upper())
+                if pizza.get("combo2_disponible", True):
+                    lista.selection_set(idx)
+
+    def _promo_actualizar_pizzas(self):
+        if not hasattr(self, "_promo_pizzas_por_sucursal"):
+            messagebox.showwarning("Atención", "Primero carga la lista de pizzas.")
+            return
+
+        errores = []
+        cambios = 0
+        for sucursal, pizzas in self._promo_pizzas_por_sucursal.items():
+            seleccionadas = set(self.promo_pizzas_listboxes[sucursal].curselection())
+            for idx, pizza in enumerate(pizzas):
+                disponible = idx in seleccionadas
+                if bool(pizza.get("combo2_disponible", True)) == disponible:
+                    continue
+                datos = {
+                    "nombre": str(pizza.get("nombre", "")).upper(),
+                    "precio": int(pizza.get("precio", 0) or 0),
+                    "categoria": str(pizza.get("categoria", "")).strip().lower(),
+                    "sucursal": pizza.get("sucursal", sucursal),
+                    "descripcion": pizza.get("descripcion") or "",
+                    "disponible": bool(pizza.get("disponible", True)),
+                    "combo2_disponible": disponible,
+                }
+                try:
+                    res = requests.put(
+                        f"{API_URL}/admin/productos/{pizza.get('id')}",
+                        json=datos, headers=self._headers(), timeout=15
+                    )
+                except requests.RequestException as e:
+                    errores.append(f"{sucursal}: {pizza.get('nombre')} ({e})")
+                    continue
+                if res.status_code != 200:
+                    errores.append(f"{sucursal}: {pizza.get('nombre')} (HTTP {res.status_code})")
+                    continue
+                cambios += 1
+
+        self._promo_cargar_pizzas()
+        if errores:
+            messagebox.showerror(
+                "Error",
+                "No se pudieron actualizar todas las pizzas:\n" + "\n".join(errores)
+            )
+        elif cambios:
+            messagebox.showinfo("Listo", "Disponibilidad de pizzas actualizada por sucursal.")
+        else:
+            messagebox.showinfo("Sin cambios", "La disponibilidad de las pizzas ya estaba actualizada.")
 
     def _promo_datos_formulario(self):
         titulo = self.promo_vars["titulo"].get().strip()
