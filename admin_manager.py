@@ -552,13 +552,13 @@ class AdminManager:
                 self.cb_cat.pack_forget()
                 self.lbl_desc.pack_forget()
                 self.txt_desc.pack_forget()
-                # El botón borrar también lo ocultamos para estas categorías
-                self.btn_borrar.pack_forget()
                 if cat_actual == "promociones":
+                    self.btn_borrar.pack(side=tk.LEFT, padx=5)
                     self.lbl_combo2.pack(anchor=tk.W, pady=(0, 5))
                     self.list_combo2.pack(pady=(0, 15))
                     self._cargar_pizzas_combo2()
                 else:
+                    self.btn_borrar.pack_forget()
                     self.lbl_combo2.pack_forget()
                     self.list_combo2.pack_forget()
             else:
@@ -633,13 +633,24 @@ class AdminManager:
             messagebox.showerror("Error", "No se pudo guardar")
 
     def eliminar_producto(self):
+        producto_id = self.var_id.get().strip()
+        if not producto_id:
+            messagebox.showwarning("Atención", "Selecciona un producto para eliminar.")
+            return
         if messagebox.askyesno("Confirmar", "¿Seguro que quieres BORRAR este producto?"):
             try:
-                requests.delete(f"{API_URL}/admin/productos/{self.var_id.get()}", headers=self._headers())
-                messagebox.showinfo("Listo", "Producto eliminado")
-                self.refrescar_lista_combo()
-                self.form_frame.pack_forget()
-            except:
+                res = requests.delete(
+                    f"{API_URL}/admin/productos/{producto_id}",
+                    headers=self._headers(),
+                    timeout=10,
+                )
+                if res.status_code == 200:
+                    messagebox.showinfo("Listo", "Producto eliminado")
+                    self.refrescar_lista_combo()
+                    self.form_frame.pack_forget()
+                else:
+                    messagebox.showerror("Error", f"No se pudo eliminar ({res.status_code})")
+            except requests.RequestException:
                 messagebox.showerror("Error", "No se pudo eliminar")
 
     def abrir_gestion_promociones(self):
